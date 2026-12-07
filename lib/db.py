@@ -114,29 +114,39 @@ def get_collections() -> list[str]:
     return [r["collection"] for r in result.data]
 
 
-def get_existing_chunks(original_filename: str) -> set[int]:
-    """Return set of chunk_indices already stored for this filename."""
-    result = (
-        get_client()
-        .table("documents")
-        .select("chunk_index")
-        .eq("original_filename", original_filename)
-        .execute()
-    )
-    return {r["chunk_index"] for r in result.data}
+def get_existing_chunks(original_filename: str, collection: str = "default") -> set[int]:
+    """Load chunk indices for a file, including results beyond the API row cap."""
+    indices = set()
+    offset = 0
+    while True:
+        result = (
+            get_client()
+            .table("documents")
+            .select("chunk_index", count="exact")
+            .eq("original_filename", original_filename)
+            .eq("collection", collection)
+            .order("chunk_index")
+            .range(offset, offset + 999)
+            .execute()
+        )
+        indices.update(row["chunk_index"] for row in result.data)
+        offset += len(result.data)
+        if not result.data or (result.count is not None and offset >= result.count):
+            return indices
 
 
 def delete_document(doc_id: str) -> None:
     get_client().table("documents").delete().eq("id", doc_id).execute()
 
 
-def delete_by_filename(original_filename: str) -> int:
-    """Delete all chunks for a given filename. Returns count of deleted rows."""
+def delete_by_filename(original_filename: str, collection: str) -> int:
+    """Delete a file within one collection and return the number of deleted rows."""
     result = (
         get_client()
         .table("documents")
         .delete()
         .eq("original_filename", original_filename)
+        .eq("collection", collection)
         .execute()
     )
     return len(result.data)
@@ -215,14 +225,18 @@ def export_collection(collection: str) -> list[dict]:
 def import_documents(rows: list[dict]) -> int:
     """Import documents from export data. Skips existing chunks."""
     imported = 0
+    seen: dict[tuple[str, str], set[int]] = {}
     for row in rows:
-        existing = get_existing_chunks(row["original_filename"])
-        if row["chunk_index"] in existing:
+        key = (row["original_filename"], row.get("collection", "default"))
+        if key not in seen:
+            seen[key] = get_existing_chunks(*key)
+        index = row["chunk_index"]
+        if index in seen[key]:
             continue
-        # Remove id and created_at so DB generates new ones
-        row.pop("id", None)
-        row.pop("created_at", None)
-        get_client().table("documents").insert(row).execute()
+        # Exports include the generated search column and database defaults.
+        payload = {k: v for k, v in row.items() if k not in ("id", "created_at", "fts")}
+        get_client().table("documents").insert(payload).execute()
+        seen[key].add(index)
         imported += 1
     return imported
 
