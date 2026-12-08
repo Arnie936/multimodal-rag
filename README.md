@@ -52,8 +52,9 @@ server for programmatic access.
   - **Audio**: 75-second segments via pydub
   - **Video**: 120-second segments via moviepy
 - **Duplicate detection**: chunks already stored for
-  a given filename are skipped, allowing interrupted
-  uploads to resume without re-embedding
+  a given filename in the selected collection are
+  skipped, allowing interrupted uploads to resume
+  without re-embedding
 - Per-file progress bar and status text during
   embedding
 - All embeddings are L2-normalized before storage
@@ -76,8 +77,10 @@ server for programmatic access.
 
 - View all stored documents in a table (ID, title,
   type, filename, chunk, collection, created)
-- Delete all chunks of a file by filename
+- Delete all chunks of a file in one collection
 - Delete a single chunk by document ID
+- Export and re-import JSON collections. Imports skip
+  duplicate chunks by collection, filename and index.
 
 ### Sidebar
 

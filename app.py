@@ -297,13 +297,19 @@ with tab_browse:
         st.divider()
         st.subheader("Delete documents")
 
-        filenames = sorted(set(d["original_filename"] for d in docs))
-        delete_file = st.selectbox("Delete all chunks of a file", [""] + filenames)
+        files = sorted({(d["original_filename"], d["collection"]) for d in filtered})
+        delete_file = st.selectbox(
+            "Delete all chunks of a file",
+            files,
+            index=None,
+            format_func=lambda item: f"{item[1]!r} / {item[0]!r}",
+        )
         if st.button("Delete file", type="secondary"):
             if delete_file:
                 try:
-                    count = db.delete_by_filename(delete_file)
-                    st.success(f"Deleted {count} chunk(s) of {delete_file}")
+                    filename, collection = delete_file
+                    count = db.delete_by_filename(filename, collection)
+                    st.success(f"Deleted {count} chunk(s) of {filename} from {collection}")
                     st.cache_data.clear()
                     st.rerun()
                 except Exception as e:

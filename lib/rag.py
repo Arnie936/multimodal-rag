@@ -59,7 +59,7 @@ def ingest(
 ) -> list[dict]:
     """Embed and store a file. Returns list of inserted document rows."""
     content_type = detect_content_type(mime_type, filename)
-    existing = db.get_existing_chunks(filename)
+    existing = db.get_existing_chunks(filename, collection)
     results = []
 
     def _progress(msg: str, current: int = 0, total: int = 1):
