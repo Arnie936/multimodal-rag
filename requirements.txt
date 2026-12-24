@@ -6,3 +6,13 @@ PyMuPDF>=1.25.0
 pydub>=0.25.1
 moviepy>=2.1.0
 numpy>=1.26.0
+qdrant-client>=1.0.0
+sentence-transformers>=6.3.0
+transformers>=5.18.0
+torchaudio>=2.11.0
+Pillow>=10.0.0
+soundfile>=0.13.1
+imageio-ffmpeg>=0.5.1
+faster-whisper>=1.1.0
+scenedetect[opencv]>=0.6.4
+audioop-lts>=0.2.2; python_version >= "3.13"

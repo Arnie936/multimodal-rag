@@ -4,6 +4,9 @@ uploads/
 __pycache__/
 *.pyc
 .streamlit/
+!.streamlit/
+.streamlit/*
+!.streamlit/config.toml
 .claude/
 .mcp.json
 .playwright-cli/
