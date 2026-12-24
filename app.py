@@ -1,17 +1,28 @@
 import base64
 import streamlit as st
 from dotenv import load_dotenv
+import re
+from lib.embedding_models import MODEL_LABELS
 
 load_dotenv()
 
 from lib import db, rag
 
 st.set_page_config(page_title="Multimodal RAG", page_icon="🔍", layout="wide")
-st.title("Multimodal RAG with Gemini Embedding")
+st.title("Multimodal RAG")
 
 # ── Sidebar ──────────────────────────────────────────────────────────────────
 with st.sidebar:
     st.header("Settings")
+    embedding_model = st.selectbox(
+        "Embedding / retrieval model",
+        options=list(MODEL_LABELS),
+        format_func=lambda model: MODEL_LABELS[model],
+    )
+    st.caption(
+        "Each model has a separate index. Embed files with the selected "
+        "model before searching them here."
+    )
     top_k = st.slider("Top K results", 1, 50, 10)
     threshold = st.slider("Similarity threshold", 0.0, 1.0, 0.3, 0.05)
     filter_type = st.selectbox(
@@ -20,13 +31,14 @@ with st.sidebar:
     )
 
     @st.cache_data(ttl=60)
-    def _collections():
-        return db.get_collections()
+    def _collections(model: str):
+        return db.get_collections(embedding_model=model)
 
     try:
-        collections = _collections()
-    except Exception:
+        collections = _collections(embedding_model)
+    except Exception as e:
         collections = []
+        st.error(f"Could not load collections: {e}")
     filter_collection = st.selectbox(
         "Collection filter",
         ["all"] + collections,
@@ -41,11 +53,11 @@ with st.sidebar:
         st.cache_data.clear()
 
     @st.cache_data(ttl=30)
-    def _stats():
-        return db.get_stats()
+    def _stats(model: str):
+        return db.get_stats(embedding_model=model)
 
     try:
-        stats = _stats()
+        stats = _stats(embedding_model)
         st.metric("Total documents", stats["total"])
         for ctype, count in stats["by_type"].items():
             st.metric(ctype.capitalize(), count)
@@ -90,6 +102,7 @@ with tab_upload:
                         mime_type=mime,
                         collection=col_choice,
                         on_progress=on_progress,
+                        embedding_model=embedding_model,
                     )
                     progress_bar.progress(100)
                     status_text.text("Done!")
@@ -122,6 +135,7 @@ with tab_search:
                         filter_collection=filter_collection,
                         use_reasoning=use_reasoning,
                         use_hybrid=use_hybrid,
+                        embedding_model=embedding_model,
                     )
                 except Exception as e:
                     st.error(f"Search error: {e}")
@@ -129,34 +143,77 @@ with tab_search:
 
             if result["answer"]:
                 st.subheader("Answer")
-                st.markdown(result["answer"])
+                answer = result["answer"]
 
-            st.subheader(f"Sources ({len(result['sources'])} matches)")
+# Remove Markdown image links; Streamlit will display actual images separately.
+                answer = re.sub(r'!\[[^\]]*\]\([^)]+\)', '', answer)
+
+                st.markdown(answer)
+
+            st.subheader(f"Sources ({len(result['sources'])} items)")
             if not result["sources"]:
                 st.info("No matching documents found. Try lowering the similarity threshold.")
 
             for src in result["sources"]:
+                media_bytes = src.get("media_bytes")
+                media_mime = src.get("media_mime_type", "")
+
+                if (
+                    media_bytes
+                    and media_mime.startswith("image/")
+                    and src["content_type"] != "pdf"
+                ):
+                    st.image(
+                        media_bytes,
+                        caption=(
+                            f"{src.get('original_filename', 'Image')} "
+                            f"- Page {src.get('page_number', 'Unknown')}"
+                        ),
+                        width="stretch",
+                    )
                 sim = src.get("similarity", 0)
+                page_label = (
+                    f", page {src['page_number']}"
+                    if src.get("page_number") is not None
+                    else ""
+                )
                 with st.expander(
                     f"[{sim:.3f}] {src['title']} — {src['original_filename']} "
-                    f"(chunk {src['chunk_index']}/{src['chunk_total']}, {src['content_type']})",
+                    f"(chunk {src['chunk_index']}/{src['chunk_total']}, "
+                    f"{src['content_type']}{page_label})",
                     expanded=src["content_type"] in ("image", "video"),
                 ):
-                    if src["content_type"] == "image" and src.get("file_data"):
+                    if (
+                        src["content_type"] == "pdf"
+                        and media_bytes
+                        and media_mime.startswith("image/")
+                    ):
+                        st.image(
+                            media_bytes,
+                            caption=(
+                                f"{src.get('original_filename', 'PDF')} "
+                                f"- Page {src.get('page_number', 'Unknown')}"
+                            ),
+                            width="stretch",
+                        )
+                    elif src["content_type"] == "image" and src.get("file_data"):
                         file_data = src["file_data"]
                         if file_data.startswith("storage:"):
-                            url = db.get_file_url(file_data[8:])
-                            st.image(url, caption=src["original_filename"], width="stretch")
+                            media_bytes = db.download_file(file_data[8:])
+                            st.image(media_bytes, caption=src["original_filename"], width="stretch")
                         else:
                             st.image(base64.b64decode(file_data), caption=src["original_filename"], width="stretch")
                     elif src["content_type"] == "video" and src.get("file_data"):
                         file_data = src["file_data"]
                         mime = (src.get("metadata") or {}).get("mime_type", "video/mp4")
                         if file_data.startswith("storage:"):
-                            url = db.get_file_url(file_data[8:])
-                            st.video(url, format=mime)
+                            media_bytes = db.download_file(file_data[8:])
                         else:
-                            st.video(base64.b64decode(file_data), format=mime)
+                            media_bytes = base64.b64decode(file_data)
+                        if mime.startswith("audio/"):
+                            st.audio(media_bytes, format=mime)
+                        else:
+                            st.video(media_bytes, format=mime)
                     elif src["content_type"] == "audio" and src.get("file_data"):
                         file_data = src["file_data"]
                         mime = (src.get("metadata") or {}).get("mime_type", "audio/mpeg")
@@ -180,20 +237,65 @@ with tab_chat:
         st.session_state.chat_sources = {}
 
     # Display full chat history
+    # Display full chat history
     for idx, msg in enumerate(st.session_state.chat_history):
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
+
             if msg["role"] == "assistant" and idx in st.session_state.chat_sources:
                 sources = st.session_state.chat_sources[idx]
+
+                for src in sources:
+                    media_bytes = src.get("media_bytes")
+                    mime = src.get("media_mime_type", "")
+
+                    if (
+                        media_bytes
+                        and mime.startswith("image/")
+                        and src.get("content_type") != "pdf"
+                    ):
+                        st.image(
+                            media_bytes,
+                            caption=(
+                                f"{src.get('original_filename', 'Image')} "
+                                f"- Page {src.get('page_number', 'Unknown')}"
+                            ),
+                            width="stretch",
+                        )
+                    elif media_bytes and mime.startswith("audio/"):
+                        st.audio(media_bytes, format=mime)
+                    elif media_bytes and mime.startswith("video/"):
+                        st.video(media_bytes, format=mime)
+
                 with st.expander(f"Sources ({len(sources)})"):
                     for src in sources:
                         sim = src.get("similarity", 0)
+                        page_label = (
+                            f", page {src['page_number']}"
+                            if src.get("page_number") is not None
+                            else ""
+                        )
                         st.caption(
                             f"[{sim:.3f}] "
                             f"{src['original_filename']} "
-                            f"({src['content_type']})"
+                            f"({src.get('element_type') or src['content_type']}"
+                            f"{page_label})"
                         )
-
+                        if (
+                            src.get("content_type") == "pdf"
+                            and src.get("media_bytes")
+                            and src.get("media_mime_type", "").startswith(
+                                "image/"
+                            )
+                        ):
+                            st.image(
+                                src["media_bytes"],
+                                caption=(
+                                    f"{src['original_filename']} "
+                                    f"- Page {src['page_number']}"
+                                ),
+                                width="stretch",
+                            )
     if prompt := st.chat_input("Ask a question..."):
         st.session_state.chat_history.append(
             {"role": "user", "content": prompt}
@@ -215,6 +317,7 @@ with tab_chat:
             filter_collection=filter_collection,
             use_reasoning=True,
             use_hybrid=use_hybrid,
+            embedding_model=embedding_model,
         )
 
         if prior and result["sources"]:
@@ -245,7 +348,7 @@ with tab_browse:
     st.subheader("All documents")
 
     try:
-        docs = db.get_all_documents()
+        docs = db.get_all_documents(embedding_model=embedding_model)
     except Exception as e:
         st.error(f"Error loading documents: {e}")
         docs = []
@@ -297,19 +400,13 @@ with tab_browse:
         st.divider()
         st.subheader("Delete documents")
 
-        files = sorted({(d["original_filename"], d["collection"]) for d in filtered})
-        delete_file = st.selectbox(
-            "Delete all chunks of a file",
-            files,
-            index=None,
-            format_func=lambda item: f"{item[1]!r} / {item[0]!r}",
-        )
+        filenames = sorted(set(d["original_filename"] for d in docs))
+        delete_file = st.selectbox("Delete all chunks of a file", [""] + filenames)
         if st.button("Delete file", type="secondary"):
             if delete_file:
                 try:
-                    filename, collection = delete_file
-                    count = db.delete_by_filename(filename, collection)
-                    st.success(f"Deleted {count} chunk(s) of {filename} from {collection}")
+                    count = db.delete_by_filename(delete_file)
+                    st.success(f"Deleted {count} chunk(s) of {delete_file}")
                     st.cache_data.clear()
                     st.rerun()
                 except Exception as e:
@@ -337,7 +434,10 @@ with tab_browse:
         if st.button("Export as JSON"):
             import json
             with st.spinner("Exporting..."):
-                data = db.export_collection(export_col)
+                data = db.export_collection(
+                    export_col,
+                    embedding_model=embedding_model,
+                )
             st.download_button(
                 f"Download {export_col} ({len(data)} chunks)",
                 data=json.dumps(data, ensure_ascii=False, default=str),
@@ -353,7 +453,10 @@ with tab_browse:
             import json
             with st.spinner("Importing..."):
                 rows = json.loads(import_file.read())
-                count = db.import_documents(rows)
+                count = db.import_documents(
+                    rows,
+                    embedding_model=embedding_model,
+                )
             st.success(f"Imported {count} new chunk(s)")
             st.cache_data.clear()
             st.rerun()
